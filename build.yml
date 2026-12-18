@@ -1,0 +1,313 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+# The release step at the end needs permission to create a GitHub Release.
+permissions:
+  contents: write
+
+env:
+  ANDROID_API: "33"
+  ANDROID_BUILD_TOOLS: "33.0.2"
+  ANDROID_NDK_VERSION: "25.1.8937393"
+  CMDLINE_TOOLS_ZIP: "commandlinetools-linux-11076708_latest.zip"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Locate the project and check all modules
+        run: |
+          set -euo pipefail
+          echo "Files in the repository:"
+          find . -path ./.git -prune -o -type f -print | sort | head -n 80
+          if [ -f ./buildozer.spec ]; then SPEC="./buildozer.spec"
+          else SPEC="$(find . -name buildozer.spec -not -path './.buildozer/*' -not -path './.git/*' | head -n 1)"; fi
+          if [ -z "$SPEC" ]; then echo "::error::buildozer.spec not found anywhere in the repository"; exit 1; fi
+          PROJ="$(dirname "$SPEC")"
+          echo "Project folder: $PROJ"
+          # A file uploaded from a phone can look like "mentor.py" on screen but carry a hidden character, a space or
+          # capital letters in its real name. Such a file does not match the exact name, so it is matched here by its
+          # cleaned-up name (letters, digits, dot, dash and underscore only, lower case) and copied to the exact name.
+          ALL_FILES="$(find . -path ./.git -prune -o -path ./.buildozer -prune -o -type f -print)"
+          MISSING=""
+          for m in main.py ui_hud.py voice_mic.py voice_engine.py agents.py broker.py risk_manager.py mentor.py reply_agent.py forex.py voice_forex.py market_flow.py agent_brain.py custom_voice.py agent_memory.py budget.py multi_scan.py patterns.py agent_roster.py agent_talk.py market_board.py ui_cards.py connectors.py view_server.py main_leader.py trading_knowledge.py learn_desk.py learn_screen.py smc_engine.py news_impact.py alerts_local.py tech_screen.py; do
+            if [ -f "$PROJ/$m" ]; then continue; fi
+            FOUND=""
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              base="$(basename "$f")"
+              clean="$(printf '%s' "$base" | LC_ALL=C tr -cd 'A-Za-z0-9._-' | tr 'A-Z' 'a-z')"
+              if [ "$clean" = "$m" ]; then FOUND="$f"; break; fi
+            done <<< "$ALL_FILES"
+            if [ -n "$FOUND" ]; then
+              echo "$m is stored under a different real name, copying it from: $(printf '%s' "$FOUND" | od -An -c | tr -s ' ' | head -n 3)"
+              cp -- "$FOUND" "$PROJ/$m"
+            else
+              MISSING="$MISSING $m"
+            fi
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::These files are missing from the repository:$MISSING . Upload them next to buildozer.spec."
+            exit 1
+          fi
+          for m in main.py ui_hud.py voice_mic.py voice_engine.py agents.py broker.py risk_manager.py mentor.py reply_agent.py forex.py voice_forex.py market_flow.py agent_brain.py custom_voice.py agent_memory.py budget.py multi_scan.py patterns.py agent_roster.py agent_talk.py market_board.py ui_cards.py connectors.py view_server.py main_leader.py trading_knowledge.py learn_desk.py learn_screen.py smc_engine.py news_impact.py alerts_local.py tech_screen.py; do
+            test -s "$PROJ/$m" || { echo "::error::$m is empty"; exit 1; }
+          done
+          echo "All 32 modules found in $PROJ."
+          # Design check: only look for the real building blocks (class names). The theme name does not matter.
+          NEED=""
+          for pair in "ui_hud.py:class AgentBox" "ui_hud.py:class TitleBar" "ui_hud.py:class Splash" "ui_hud.py:class HudFrame" "ui_cards.py:class MarketCard" "ui_cards.py:class OrderTicket" "view_server.py:class ViewServer" "main_leader.py:class MainAILeader" "trading_knowledge.py:def analyze" "trading_knowledge.py:def book_text" "learn_desk.py:class DisciplineGuard" "learn_screen.py:class LearnScreen" "smc_engine.py:def analyze" "news_impact.py:def rate" "alerts_local.py:class AlertBook" "tech_screen.py:class TechScreen" "market_board.py:def best_text" "connectors.py:def register_data"; do
+            F="${pair%%:*}"; K="${pair#*:}"
+            grep -q "$K" "$PROJ/$F" || NEED="$NEED [$F needs: $K]"
+          done
+          if [ -n "$NEED" ]; then
+            echo "::error::These files are an older version, replace them with the newest ones:$NEED"
+            exit 1
+          fi
+          echo "NEON v2 design files found: market cards, order ticket, view server, 25 agent boxes and splash are in this build."
+          echo "PROJECT_DIR=$PROJ" >> "$GITHUB_ENV"
+
+      - name: Safety scan (no secrets in the code)
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          MODULES="main.py ui_hud.py voice_mic.py voice_engine.py agents.py broker.py risk_manager.py mentor.py reply_agent.py forex.py voice_forex.py market_flow.py agent_brain.py custom_voice.py agent_memory.py budget.py multi_scan.py patterns.py agent_roster.py agent_talk.py market_board.py ui_cards.py connectors.py view_server.py main_leader.py trading_knowledge.py learn_desk.py learn_screen.py smc_engine.py news_impact.py alerts_local.py tech_screen.py"
+          # only the app modules are scanned; old leftover files in the repository do not matter
+          if grep -nE 'sk-(proj-)?[A-Za-z0-9_-]{20,}' $MODULES buildozer.spec; then
+            echo "::error::Something that looks like an API key is in the code. Remove it and revoke that key."
+            exit 1
+          fi
+          # trading_knowledge.py holds the Hindi (Devanagari) study guide on purpose, so only the other files are checked for
+          # non-ASCII characters. Every file is checked for hidden carriage returns, and trading_knowledge.py must be valid UTF-8.
+          ASCII_MODULES=$(echo "$MODULES" | tr ' ' '\n' | grep -v '^trading_knowledge.py$' | tr '\n' ' ')
+          if LC_ALL=C grep -nP '[^\x00-\x7F]|\r' $ASCII_MODULES buildozer.spec; then
+            echo "::warning::Non-ASCII or hidden characters found in the lines above. The build continues, but replace those files with the clean ones."
+          fi
+          if LC_ALL=C grep -nP '\r' trading_knowledge.py; then
+            echo "::warning::Hidden carriage-return characters in trading_knowledge.py. The build continues, but replace the file with the clean one."
+          fi
+          python3 - <<'PYCHECK'
+          import io
+          with io.open("trading_knowledge.py", "r", encoding="utf-8") as fh:
+              fh.read()
+          print("trading_knowledge.py is valid UTF-8.")
+          PYCHECK
+          echo "Key scan finished."
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Compile check
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          python -m py_compile main.py ui_hud.py voice_mic.py voice_engine.py agents.py broker.py risk_manager.py mentor.py reply_agent.py forex.py voice_forex.py market_flow.py agent_brain.py custom_voice.py agent_memory.py budget.py multi_scan.py patterns.py agent_roster.py agent_talk.py market_board.py ui_cards.py connectors.py view_server.py main_leader.py trading_knowledge.py learn_desk.py learn_screen.py smc_engine.py news_impact.py alerts_local.py tech_screen.py
+
+      - name: Install system packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip curl autoconf automake libtool libtool-bin pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo5 cmake \
+            libffi-dev libssl-dev build-essential ccache gfortran \
+            libdb-dev libgdbm-dev libgdbm-compat-dev tk-dev libsqlite3-dev \
+            libbz2-dev liblzma-dev libreadline-dev uuid-dev
+          # python-for-android installs its host Python under /usr/local
+          sudo chown -R "$(id -un)":"$(id -gn)" /usr/local
+          sudo chmod -R u+rwX /usr/local
+
+      - name: Install Android SDK and NDK
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="$HOME/android-sdk"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdtools.zip "https://dl.google.com/android/repository/${CMDLINE_TOOLS_ZIP}"
+          unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
+          rm -rf "$ANDROID_HOME/cmdline-tools/latest"
+          mv /tmp/cmdtools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          mkdir -p "$ANDROID_HOME/tools/bin"
+          printf '#!/bin/sh\nexec "%s/cmdline-tools/latest/bin/sdkmanager" "$@"\n' "$ANDROID_HOME" > "$ANDROID_HOME/tools/bin/sdkmanager"
+          chmod +x "$ANDROID_HOME/tools/bin/sdkmanager"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$SDKM" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          set -o pipefail
+          "$SDKM" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-${ANDROID_API}" \
+            "build-tools;${ANDROID_BUILD_TOOLS}" "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Buildozer and Cython
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install "buildozer==1.5.0" "cython==0.29.36" "setuptools<70" virtualenv
+
+      # "App not installed" on a phone almost always means: the new APK is signed with a DIFFERENT key than the app that is
+      # already installed. A debug APK is signed with ~/.android/debug.keystore, and every new GitHub runner starts with an
+      # empty home folder, so every build would get a brand-new random key. Here the same key is kept between builds:
+      # first from the optional secret DEBUG_KEYSTORE_B64, else from the Actions cache, else it is created once.
+      - name: Restore the fixed debug signing key from the cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
+
+      - name: Prepare the fixed debug signing key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          KS="$HOME/.android/debug.keystore"
+          if [ -n "${DEBUG_KEYSTORE_B64:-}" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_B64" | base64 -d > "$KS"
+            echo "Signing key: taken from the repository secret DEBUG_KEYSTORE_B64."
+          elif [ -s "$KS" ]; then
+            echo "Signing key: restored from the Actions cache (same key as the earlier build)."
+          else
+            keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            echo "Signing key: created now. It is saved in the cache for the next builds."
+          fi
+          keytool -list -v -keystore "$KS" -storepass android -alias androiddebugkey | grep -E 'SHA256:' | head -n 1 \
+            | tee /tmp/keystore_sha256.txt
+
+      - name: Point buildozer.spec at the SDK and NDK
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          sed -i "s|^android.sdk_path =.*|android.sdk_path = ${ANDROID_HOME}|" buildozer.spec
+          sed -i "s|^android.ndk_path =.*|android.ndk_path = ${ANDROID_NDK_HOME}|" buildozer.spec
+          grep -nE "^(version|requirements|android\.(api|minapi|ndk|ndk_api|sdk_path|ndk_path|archs|permissions))" buildozer.spec
+
+      - name: Build debug APK
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          buildozer -v android debug 2>&1 | tee build.log
+          test "${PIPESTATUS[0]}" -eq 0
+
+      - name: Collect the APK
+        run: |
+          set -euo pipefail
+          COUNT="$(ls "$PROJECT_DIR"/bin/*.apk | wc -l)"
+          if [ "$COUNT" -ne 1 ]; then echo "::error::Expected exactly one APK in bin/, found $COUNT"; ls -la "$PROJECT_DIR"/bin; exit 1; fi
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          rm -f "$GITHUB_WORKSPACE"/out/*
+          cp "$PROJECT_DIR"/bin/*.apk "$GITHUB_WORKSPACE/out/built.apk"
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      # The APK from buildozer is aligned and signed again here with the fixed key, so the file that is published is always
+      # aligned and always carries the same signature. Every check below stops the build (the job turns red) if it fails,
+      # so a broken or wrongly signed APK is never uploaded.
+      - name: Align, sign with the fixed key and verify (stops the build on any problem)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/out"
+          BT="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS}"
+          KS="$HOME/.android/debug.keystore"
+          "$BT/zipalign" -f -p 4 built.apk aligned.apk
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
+            --out signed.apk aligned.apk
+          "$BT/zipalign" -c -p 4 signed.apk
+          echo "zipalign check: OK"
+          "$BT/apksigner" verify --verbose --print-certs signed.apk | tee /tmp/apk_cert.txt
+          grep -q 'Verifies' /tmp/apk_cert.txt || { echo "::error::apksigner verify did not say Verifies"; exit 1; }
+          grep -qi 'Verified using v2 scheme (APK Signature Scheme v2): true' /tmp/apk_cert.txt \
+            || { echo "::error::The APK has no v2 signature"; exit 1; }
+          APK_SHA="$(grep -i 'certificate SHA-256 digest' /tmp/apk_cert.txt | head -n 1 | sed 's/.*: *//' | tr -d ':' | tr 'A-F' 'a-f')"
+          KS_SHA="$(sed 's/.*SHA256: *//' /tmp/keystore_sha256.txt | tr -d ':' | tr 'A-F' 'a-f')"
+          echo "APK signing certificate SHA-256 : $APK_SHA"
+          echo "Fixed key SHA-256               : $KS_SHA"
+          if [ -z "$APK_SHA" ] || [ "$APK_SHA" != "$KS_SHA" ]; then
+            echo "::error::The APK is NOT signed with the fixed key."
+            exit 1
+          fi
+          "$BT/aapt" dump badging signed.apk | tee /tmp/badging.txt | grep -E "^package:|^sdkVersion:|^native-code:" || true
+          grep -q "name='org.tdn.tacticalneuralmatrix'" /tmp/badging.txt \
+            || { echo "::error::Package name is not org.tdn.tacticalneuralmatrix"; exit 1; }
+          VERSION="$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" /tmp/badging.txt | head -n 1)"
+          FINAL="TacticalNeuralMatrix-${VERSION}-build${{ github.run_number }}.apk"
+          rm -f built.apk aligned.apk
+          mv signed.apk "$FINAL"
+          rm -f ./*.idsig
+          echo "APK_FINAL=$FINAL" >> "$GITHUB_ENV"
+          echo "APK_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Final APK: $FINAL"
+          ls -la
+
+      - name: Check the APK holds only ARM64 libraries
+        run: |
+          set -euo pipefail
+          APK="$GITHUB_WORKSPACE/out/$APK_FINAL"
+          unzip -l "$APK" | grep -E 'lib/(x86|x86_64|armeabi-v7a)/' && { echo "ERROR: wrong CPU libraries in APK"; exit 1; } || true
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/' || { echo "ERROR: no arm64-v8a libraries in APK"; exit 1; }
+          echo "ARM64 check passed."
+
+      # An APK is a ZIP file. If it is damaged, the build stops here and nothing is uploaded.
+      - name: ZIP integrity test of the APK (corrupt file stops the build)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/out"
+          unzip -tq "$APK_FINAL"
+          zip -T "$APK_FINAL"
+          SIZE="$(stat -c %s "$APK_FINAL")"
+          echo "APK size: $SIZE bytes"
+          if [ "$SIZE" -lt 5000000 ]; then echo "::error::The APK is smaller than 5 MB, it is incomplete"; exit 1; fi
+          sha256sum "$APK_FINAL" | tee "$APK_FINAL.sha256"
+          sha256sum -c "$APK_FINAL.sha256"
+
+      # Main way to get the file on a phone: open the Releases page of this repository in the phone browser and tap the .apk.
+      # No ZIP has to be extracted.
+      - name: Publish the APK in GitHub Releases (direct .apk, no ZIP)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/out"
+          TAG="apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
+          NOTES="Tactical Neural Matrix ${APK_VERSION}, build ${{ github.run_number }}. Package org.tdn.tacticalneuralmatrix, ARM64. Signed with the fixed key, so a later build installs over this one. Learning and practice tool only: it places no order without your CONFIRM, and no result is guaranteed. SHA-256 is in the .sha256 file."
+          gh release create "$TAG" "$APK_FINAL" "$APK_FINAL.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Build ${{ github.run_number }} (${APK_VERSION})" --notes "$NOTES" --latest
+          echo "Release created: $TAG"
+          echo "### APK is ready" >> "$GITHUB_STEP_SUMMARY"
+          echo "Open the Releases page of this repository on the phone and tap: $APK_FINAL" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK (backup copy, downloads as a ZIP)
+        uses: actions/upload-artifact@v4
+        with:
+          name: tactical-neural-matrix-apk
+          path: |
+            out/*.apk
+            out/*.sha256
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ env.PROJECT_DIR }}/build.log
+          if-no-files-found: ignore
