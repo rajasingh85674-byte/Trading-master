@@ -181,3 +181,13 @@
   These only change what is drawn. A command that mentions order, buy, sell or trade is never treated as a chart command.
 - Red dashed INV lines show where each fresh zone is wrong (invalidation level). They are reading aids, not orders.
 - Market state line (trending, sideways or mixed) from the 20-bar efficiency ratio. Sideways means WAIT is the usual rule.
+
+## Look update: chart reading screen (design only, no logic or safety change)
+- TECH chart: timeframe buttons 1m / 3m / 5m / 15m / 1H and layer switches Order block / Fair value gaps / Structure / Liquidity.
+  They change only what is drawn. A timeframe with too few loaded candles says so and draws nothing (the app holds the last
+  400 one-minute candles, so 15m and 1H are usually not available yet).
+- Zone labels carry their price range (for example Order Block 1000-1012.5). Red dashed INV lines stay.
+- Side panel in four parts: STRUCTURE, ZONES / ORDER BLOCKS, ZONES / FAIR VALUE GAPS, LIQUIDITY. Distances are measured from the last price.
+- SCAN: a BULLISH / BEARISH count for the markets just scanned (the watchlist, not the whole market).
+- Not built, because they need licensed data that must not be faked: all-F&O heat map, sector map, fundamentals research note,
+  multi-year swing backtest. The app shows NO LIVE DATA instead of sample numbers.

@@ -3766,6 +3766,13 @@ class TDNApp(App):
             getattr(self, "scan_label", "?"), len(self.scan_rows), age)
         self.btn_view_green.text = "GREEN / RISING (%d)" % len(green)
         self.btn_view_red.text = "RED / FALLING (%d)" % len(red)
+        try:
+            self.lbl_bullbear.text = ("[size=%d][b][color=%s]BULLISH %d[/color]   [color=%s]BEARISH %d[/color][/b][/size]"
+                                      "   [color=%s]of the %d markets just scanned (your watchlist, not the whole market)[/color]" % (
+                                          int(sp(20)), P["hx_up"], len(green), P["hx_down"], len(red), P["hx_muted"],
+                                          len(self.scan_rows)))
+        except Exception:
+            pass
 
     def _show_pick(self, side, sym, speak=True):
         cs = self.scan_candles.get(sym)
@@ -4007,6 +4014,8 @@ class TDNApp(App):
         self.lbl_scan_status = AutoLabel(text="Tap SCAN WATCHLIST. Rising and falling markets are shown in two separate views.",
                                          font_size=sp(12), color=P["muted"])
         top.add_widget(self.lbl_scan_status)
+        self.lbl_bullbear = AutoLabel(text="", font_size=sp(13), markup=True)
+        top.add_widget(self.lbl_bullbear)
         go = HudButton(text="SCAN WATCHLIST", accent=P["a2"], filled=True, height=48)
         go.bind(on_release=lambda inst: self.scan_watchlist(False))
         top.add_widget(go)
