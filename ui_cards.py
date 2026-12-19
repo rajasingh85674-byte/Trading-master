@@ -377,3 +377,46 @@ def open_market_popup(rep, candles, on_hud=None, on_trade=None, extra=""):
     content.add_widget(row)
     pop.open()
     return pop
+
+
+# --------------------------------------------------------------------------- #
+# offline map cards: the layout of a map, but no numbers, because the data is not available in this app
+# --------------------------------------------------------------------------- #
+class _Skeleton(Widget):
+    """Empty outlined tiles. Only outlines and one text line are drawn. It never draws a value, a name or a colour that
+    could be read as a price move."""
+
+    def __init__(self, cols=6, rows=2, height=92, **kw):
+        kw.setdefault("size_hint_y", None)
+        super().__init__(**kw)
+        self.height = dp(height)
+        self.cols, self.rows = int(cols), int(rows)
+        self.bind(pos=self._draw, size=self._draw)
+
+    def _draw(self, *_):
+        self.canvas.clear()
+        with self.canvas:
+            gap = dp(4)
+            tw = (self.width - gap * (self.cols + 1)) / float(self.cols)
+            th = (self.height - gap * (self.rows + 1)) / float(self.rows)
+            if tw <= 0 or th <= 0:
+                return
+            Color(P["line"][0], P["line"][1], P["line"][2], 0.55)
+            for r in range(self.rows):
+                for c in range(self.cols):
+                    Line(rounded_rectangle=(self.x + gap + c * (tw + gap), self.y + gap + r * (th + gap), tw, th, dp(4)),
+                         width=1.0)
+            _draw_text("NO LIVE DATA", self.center_x - dp(40), self.center_y - dp(6), 10, P["muted"])
+
+
+class OfflineMapCard(HudFrame):
+    """A map card in its OFFLINE state: title, why it is offline, empty tiles. No sample or demo numbers."""
+
+    def __init__(self, title, reason, cols=6, rows=2, **kw):
+        super().__init__(accent=P["amber"], **kw)
+        self.add_widget(heading(title, P["amber"]))
+        self.add_widget(AutoLabel(text="[b][color=%s]OFFLINE[/color][/b]   [color=%s]no data feed for this map[/color]" % (
+            P["hx_amber"], P["hx_muted"]), font_size=sp(12)))
+        self.add_widget(_Skeleton(cols=cols, rows=rows))
+        self.add_widget(AutoLabel(text=esc(reason), font_size=sp(11), color=P["muted"]))
+
