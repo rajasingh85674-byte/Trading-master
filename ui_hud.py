@@ -142,15 +142,15 @@ THEMES = {
                       "cyan": "#00e5ff", "purple": "#a879ff", "card_top": "#0d1928", "card_bot": "#09121e",
                       "nav_bg": "#060d17", "nav_line": "#29415c", "chart_top": "#071321", "chart_bot": "#08101b"},
     # calm neutral terminal look of the Market Intelligence Terminal: flat cards, thin borders, one blue accent
-    "MIT DARK": {"bg": "#0e1116", "panel": "#151a21", "a1": "#4f8cff", "a2": "#7aa8ff", "up": "#22c55e",
+    "MIT DARK": {"bg": "#0b0e14", "panel": "#121722", "a1": "#4f8cff", "a2": "#7aa8ff", "up": "#22c55e",
                  "down": "#f05252", "text": "#e6eaf0", "muted": "#a3adbb", "danger": "#f05252", "ok": "#22c55e",
-                 "surface2": "#1b212a", "line": "#262e3a", "amber": "#f5a524", "blue": "#4f8cff",
-                 "cyan": "#7aa8ff", "purple": "#a879ff", "card_top": "#171d25", "card_bot": "#151a21",
-                 "nav_bg": "#0b0e12", "nav_line": "#262e3a", "chart_top": "#0e1116", "chart_bot": "#0e1116"},
+                 "surface2": "#171d2a", "line": "#2a3446", "amber": "#f5a524", "blue": "#4f8cff",
+                 "cyan": "#7aa8ff", "purple": "#a879ff", "card_top": "#121722", "card_bot": "#0f141d",
+                 "nav_bg": "#0b0e14", "nav_line": "#2a3446", "chart_top": "#0b0e14", "chart_bot": "#0b0e14"},
 }
 FLAT_THEMES = ("MIT DARK",)          # these themes draw flat cards with one thin border (no neon glow)
 FLAT = {"on": False}
-DEFAULT_THEME = "NAVY TERMINAL"
+DEFAULT_THEME = "MIT DARK"          # the app opens in the flat dark terminal look; NAVY TERMINAL stays in CONFIG
 THEME_NAMES = list(THEMES.keys())
 P = {}
 
@@ -626,6 +626,8 @@ class NavButton(HudButton):
                 RoundedRectangle(pos=(x, y), size=(w, h), radius=[dp(7)])
                 Color(0.0, 0.9, 0.46, 1)
                 Line(rounded_rectangle=(x, y, w, h, dp(7)), width=1.4)
+                if FLAT["on"]:                                  # flat theme: a clear bar on top of the active tab
+                    Line(points=[x + dp(8), y + h - dp(1), x + w - dp(8), y + h - dp(1)], width=dp(2))
             elif self.state == "down":
                 Color(*rgba_of("#0c1d2e"))
                 RoundedRectangle(pos=(x, y), size=(w, h), radius=[dp(7)])
@@ -1223,6 +1225,13 @@ class TitleBar(HudFrame):
         self.add_widget(self.dot)
         self.live = False
         self.dot.bind(pos=self._dot, size=self._dot)
+
+    def _draw(self, *args):
+        super()._draw(*args)
+        if FLAT["on"]:                                          # flat theme: a short accent line under the header bar
+            with self.canvas.before:
+                Color(*P["a1"])
+                Line(points=[self.x + dp(14), self.y + dp(1), self.x + dp(74), self.y + dp(1)], width=dp(1.6))
 
     def set_live(self, live):
         self.live = bool(live)
