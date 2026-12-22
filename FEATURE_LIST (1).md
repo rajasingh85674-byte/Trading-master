@@ -191,6 +191,24 @@
 - SCAN: a BULLISH / BEARISH count for the markets just scanned (the watchlist, not the whole market).
 - Not built, because they need licensed data that must not be faked: all-F&O heat map, sector map, fundamentals research note,
   multi-year swing backtest. The app shows NO LIVE DATA instead of sample numbers.
-- Default look is now MIT DARK: background 0b0e14, cards 121722, thin card borders, a clear bar on top of the active tab and an
-  accent line under the header bar. NAVY TERMINAL is still in CONFIG. An app that already saved a theme keeps its own choice.
+- (replaced by the clean rebuild below: the NAVY TERMINAL and MIT DARK themes no longer exist)
 - Offline cards at the bottom of the TECH tab: Smart Money heat-map, Sector map, Swing Lab. They show NO LIVE DATA and no numbers.
+
+## Clean UI rebuild: one token system, plain neutral base (design only, no logic or safety change)
+- ui_hud.py: the old neon / navy drawing code and the two old themes are gone. One dict, TOKENS, holds every colour, radius,
+  border width, padding, the smallest hit area (44 dp), the nav height and the Hindi font file name. There is one theme,
+  NEUTRAL: black, white and greys. Green, red and amber appear only where they mean up, down or warning.
+  A theme name saved by an older version (NAVY TERMINAL, MIT DARK) is ignored and NEUTRAL is used.
+- Buttons: PRIMARY (white fill, dark text), SECONDARY (dark, thin border), DANGER (dark red). States: normal, pressed, active
+  (filled), disabled (grey, does not react). No button is lower than 44 dp. Bottom tab: the active tab has a fill, a border and a
+  bar on top.
+- Hindi font: assets/NotoSansDevanagari-Regular.ttf, found through ui_hud.hi_font(). Without the file the app still opens.
+- TECH chart, four touch patterns (all drawn on the Kivy canvas, nothing is invented, no order is touched):
+  1. finger down or horizontal drag: crosshair and a line on top with the real O, H, L, C and time of that candle
+  2. tap on a zone or a level: it is highlighted and a one-line note appears (range, tested or untouched, distance, where it is wrong).
+     Tap again to clear. A level wins over a zone when both are under the finger
+  3. while the finger is down every other candle fades to 25 percent
+  4. timeframe and layer buttons answer at once. A timeframe that the loaded candles cannot fill is greyed out (disabled)
+  A vertical swipe over the chart still scrolls the page. This is written for Kivy's ScrollView and is not yet tried on a phone.
+- Offline cards (Smart Money heat-map, Sector map, Swing Lab) stay: NO LIVE DATA, no numbers.
+

@@ -6,7 +6,9 @@ drawn or invented. It places no order and gives no advice. Everything on this ta
 
 Cards (one column on a phone, two columns when the window is wide):
   1 status         LIVE or NO LIVE DATA, symbol, last refresh, REFRESH button
-  2 chart          candles with order-block and gap zones, support and resistance lines, BOS / CHoCH / sweep marks
+  2 chart          candles with order-block and gap zones, support and resistance lines, BOS / CHoCH / sweep marks.
+                   Touch: finger down or horizontal drag = crosshair and an OHLC line on top, the other candles fade;
+                   tap on a zone or a level = highlight with a one-line note; timeframe and layer buttons answer at once
   3 trend          multi-timeframe table (1m, 3m, 5m, 15m, 1h) with score, confidence and an honest "conflicted" flag
   4 structure      premium / discount, last BOS and CHoCH, fresh zones with their invalidation rule, sweeps, levels
   5 scanner        condition-match score (NOT a profit prediction), matched and not-evaluated conditions
@@ -34,13 +36,15 @@ from multi_scan import resample
 from alerts_local import KINDS as ALERT_KINDS
 from smc_engine import (CONDITION_TEXT, DISCLAIMER, MAX_BARS, MTF_MIN_BARS, analyze, fresh_zones, mtf_analyze,
                         plain_trend, scan_symbol)
-from ui_hud import AutoLabel, Badge, BadgeRow, HudButton, HudFrame, P, esc, heading, vgrad
+from ui_hud import AutoLabel, Badge, BadgeRow, HudButton, HudFrame, P, TOKENS, esc, heading, vgrad
 from ui_cards import OfflineMapCard
 
 TWO_COLUMN_WIDTH = 700
 IST = timezone(timedelta(hours=5, minutes=30))
 NO_LIVE = "NO LIVE DATA"
 TF_CHOICES = (("1m", 1), ("3m", 3), ("5m", 5), ("15m", 15), ("1H", 60))      # chart timeframe buttons
+FADED = 0.25                  # opacity of the candles that are not under the finger (the Bklit "fadedOpacity" idea)
+TAP_PX = 8                    # a touch that moves less than this many dp is a tap
 LAYERS = (("ob", "Order block"), ("fvg", "Fair value gaps"), ("structure", "Structure"), ("liquidity", "Liquidity"))
 
 
@@ -64,6 +68,60 @@ def _short(x) -> str:
     except (TypeError, ValueError):
         return "-"
     return ("%.2f" % x).rstrip("0").rstrip(".") if abs(x) >= 10 else ("%.5f" % x).rstrip("0").rstrip(".")
+
+
+def candle_index(x, x0, step, n):
+    """Index (0..n-1) of the candle under screen x, or None when x is outside the candles."""
+    try:
+        if n <= 0 or step <= 0 or x < x0 or x > x0 + n * step:
+            return None
+        return min(int((x - x0) // step), n - 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def ohlc_text(c) -> str:
+    """One line for the top of the chart: the real open, high, low, close and time of one candle."""
+    try:
+        when = datetime.fromtimestamp(float(c.t), IST).strftime("%d %b %H:%M")
+    except (TypeError, ValueError, OverflowError, OSError, AttributeError):
+        when = "-"
+    return "O %s  H %s  L %s  C %s   %s" % (_p(c.o), _p(c.h), _p(c.l), _p(c.c), when)
+
+
+def zone_note(z, last) -> str:
+    """One line about a zone: what it is, its range, whether price touched it, how far it is, where it is wrong."""
+    kind = "Order Block" if z.get("kind") == "order_block" else "FVG"
+    side = "bull" if z.get("direction") == "bullish" else "bear"
+    state = "tested" if z.get("status") == "mitigated" else "untouched"
+    if last and z["bottom"] > last:
+        where = "%.2f%% above" % ((z["bottom"] / last - 1.0) * 100.0)
+    elif last and z["top"] < last:
+        where = "%.2f%% below" % ((1.0 - z["top"] / last) * 100.0)
+    else:
+        where = "price inside"
+    inv = z.get("invalidation_price")
+    return "%s %s %s-%s, %s, %s%s" % (kind, side, _short(z["bottom"]), _short(z["top"]), state, where,
+                                      ", wrong beyond %s" % _p(inv) if inv is not None else "")
+
+
+def hit_test(pos, zones, lines, line_tol, zone_tol):
+    """What is under a tap. lines = [(y, key, note)], zones = [(x, y, w, h, key, note)]. A level wins over a zone when
+    it is within line_tol; among zones the smallest one wins. Returns (key, note) or None."""
+    x, y = pos
+    best = None
+    for yy, key, note in lines:
+        d = abs(y - yy)
+        if d <= line_tol and (best is None or d < best[0]):
+            best = (d, key, note)
+    if best:
+        return best[1], best[2]
+    hits = [(w * h, key, note) for zx, zy, w, h, key, note in zones
+            if zx <= x <= zx + w and zy - zone_tol <= y <= zy + h + zone_tol]
+    if hits:
+        hits.sort(key=lambda t: t[0])
+        return hits[0][1], hits[0][2]
+    return None
 
 
 def _hx(key) -> str:
@@ -96,7 +154,67 @@ class ZoneChart(Widget):
         self.cs = []
         self.smc = None
         self.chip = NO_LIVE
+        self.cross = None                 # finger position while it is down
+        self.sel = None                   # key of the selected zone or level
+        self.info = ""                    # one line about the selection
+        self._geo = None
+        self._zones = []
+        self._lines = []
+        self._t0 = None
+        self._moved = False
         self.bind(pos=self._draw, size=self._draw)
+
+    def focus_index(self):
+        g = self._geo
+        if self.cross is None or not g:
+            return None
+        return candle_index(self.cross[0], g["x0"], g["step"], g["n"])
+
+    def _header(self, text):
+        """A line on top of the chart (OHLC or the note of the selection), on a plain strip so it stays readable."""
+        Color(P["chart_top"][0], P["chart_top"][1], P["chart_top"][2], 1)
+        Rectangle(pos=(self.x + dp(44), self.top - dp(25)), size=(self.width - dp(52), dp(22)))
+        self._text(text, self.x + dp(48), self.top - dp(20), P["text"], 8.5)
+
+    # ---- touch: crosshair and OHLC while the finger is down, a tap selects a zone or a level
+    def on_touch_down(self, touch):
+        if not self.collide_point(*touch.pos) or self._geo is None:
+            return False
+        touch.grab(self)
+        self._t0 = tuple(touch.pos)
+        self._moved = False
+        self.cross = tuple(touch.pos)
+        self._draw()
+        return True
+
+    def on_touch_move(self, touch):
+        if touch.grab_current is not self:
+            return False
+        if self._t0 and (abs(touch.pos[0] - self._t0[0]) > dp(TAP_PX) or abs(touch.pos[1] - self._t0[1]) > dp(TAP_PX)):
+            self._moved = True
+        self.cross = tuple(touch.pos)
+        self._draw()
+        return True
+
+    def on_touch_up(self, touch):
+        if touch.grab_current is not self:
+            return False
+        touch.ungrab(self)
+        pos, self.cross = tuple(touch.pos), None
+        if not self._moved:
+            self.tap(pos)
+        else:
+            self._draw()
+        return True
+
+    def tap(self, pos):
+        """A tap selects the zone or level under the finger (tap it again to clear). It only changes what is drawn."""
+        hit = hit_test(pos, self._zones, self._lines, dp(10), dp(6))
+        if hit and hit[0] != self.sel:
+            self.sel, self.info = hit
+        else:
+            self.sel, self.info = None, ""
+        self._draw()
 
     def update(self, cs, smc, chip, overlay=None):
         if overlay is not None:
@@ -119,6 +237,7 @@ class ZoneChart(Widget):
 
     def _draw(self, *_):
         self.canvas.clear()
+        self._zones, self._lines, self._geo = [], [], None
         with self.canvas:
             Color(1, 1, 1, 1)
             RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(8)], texture=vgrad(P["chart_top"], P["chart_bot"]))
@@ -139,6 +258,7 @@ class ZoneChart(Widget):
             k = (y1 - y0) / (hi - lo)
             step = (x1 - x0) / len(shown)
             base = len(self.cs) - len(shown)
+            self._geo = {"x0": x0, "x1": x1, "y0": y0, "y1": y1, "step": step, "n": len(shown)}
 
             def ypos(price):
                 return y0 + (min(max(price, lo), hi) - lo) * k
@@ -162,10 +282,13 @@ class ZoneChart(Widget):
                     if z["status"] == "mitigated":
                         a *= 0.6
                     ya, yb = ypos(z["bottom"]), ypos(z["top"])
-                    Color(col[0], col[1], col[2], a)
+                    zkey = ("zone", z["kind"], z["direction"], round(z["bottom"], 6), round(z["top"], 6))
+                    chosen = self.sel == zkey
+                    self._zones.append((zx, ya, x1 - zx, max(yb - ya, dp(1.5)), zkey, zone_note(z, shown[-1].c)))
+                    Color(col[0], col[1], col[2], 0.45 if chosen else a)
                     Rectangle(pos=(zx, ya), size=(x1 - zx, max(yb - ya, dp(1.5))))
-                    Color(col[0], col[1], col[2], 0.55)
-                    Line(rectangle=(zx, ya, x1 - zx, max(yb - ya, dp(1.5))), width=0.8)
+                    Color(col[0], col[1], col[2], 1.0 if chosen else 0.55)
+                    Line(rectangle=(zx, ya, x1 - zx, max(yb - ya, dp(1.5))), width=dp(1.8) if chosen else 0.8)
                     self._text("%s %s-%s" % ("Order Block" if z["kind"] == "order_block" else "FVG", _short(z["bottom"]),
                                              _short(z["top"])), zx + dp(2), yb - dp(10), col, 7.5)
                 seen = set()
@@ -181,16 +304,21 @@ class ZoneChart(Widget):
                 for lv in (smc["levels"] if self._on("liquidity") else []):
                     if lo <= lv["price"] <= hi:
                         yy = ypos(lv["price"])
-                        Color(P["amber"][0], P["amber"][1], P["amber"][2], 0.55)
-                        Line(points=[x0, yy, x1, yy], width=1)
+                        lkey = ("level", round(lv["price"], 6))
+                        chosen = self.sel == lkey
+                        self._lines.append((yy, lkey, "%s level %s" % ("Resistance" if lv["type"] == "resistance" else "Support",
+                                                                       _p(lv["price"]))))
+                        Color(P["amber"][0], P["amber"][1], P["amber"][2], 1.0 if chosen else 0.55)
+                        Line(points=[x0, yy, x1, yy], width=dp(2) if chosen else 1)
                         self._text("%s %s" % ("R" if lv["type"] == "resistance" else "S", _p(lv["price"])),
                                    x0 + dp(2), yy + dp(1), P["amber"], 7.5)
 
+            fi = self.focus_index()                                    # candle under the finger, the rest fades
             for i, c in enumerate(shown):                              # candles
                 cx = x0 + (i + 0.5) * step
                 up = c.c >= c.o
                 col = P["up"] if up else P["down"]
-                Color(*col)
+                Color(col[0], col[1], col[2], 1.0 if (fi is None or i == fi) else FADED)
                 Line(points=[cx, ypos(c.l), cx, ypos(c.h)], width=1)
                 bw = max(dp(1.2), step * 0.62)
                 yb, yt = ypos(min(c.o, c.c)), ypos(max(c.o, c.c))
@@ -217,6 +345,18 @@ class ZoneChart(Widget):
             Color(P["a1"][0], P["a1"][1], P["a1"][2], 0.9)
             Line(points=[x0, ly, x1, ly], width=1)
             self._text(_p(last), x1 + dp(4), ly - dp(5), P["a1"], 8.5)
+            if self.sel and self.sel not in [z[4] for z in self._zones] + [l[1] for l in self._lines]:
+                self.sel, self.info = None, ""                         # the selected zone is gone (layer off, new data)
+            if fi is not None and self.cross:                          # crosshair and OHLC line
+                cx = x0 + (fi + 0.5) * step
+                cy = min(max(self.cross[1], y0), y1)
+                Color(P["text"][0], P["text"][1], P["text"][2], 0.6)
+                Line(points=[cx, y0, cx, y1], width=1)
+                Line(points=[x0, cy, x1, cy], width=1)
+                self._text(_p(lo + (cy - y0) / k), x1 + dp(4), cy - dp(5), P["text"], 8.5)
+                self._header(ohlc_text(shown[fi]))
+            elif self.info:
+                self._header(self.info)
 
 
 def chart_command(text):
@@ -345,9 +485,9 @@ class TechScreen:
 
     def _pill_row(self, items, store, cb, is_on):
         """A row of small switch buttons. The one that is on is filled."""
-        row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(38), spacing=dp(4))
+        row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(TOKENS["hit_min"]), spacing=dp(4))
         for text, key in items:
-            b = HudButton(text=text, accent=P["a1"], filled=bool(is_on(key)), height=38)
+            b = HudButton(text=text, accent=P["a1"], filled=bool(is_on(key)), height=TOKENS["hit_min"])
             b.font_size = sp(10.5)
             b.bind(on_release=lambda inst, k=key: cb(k))
             store[key] = b
@@ -358,10 +498,24 @@ class TechScreen:
         """Chart timeframe. Only the chart and its zones change; the trend table still reads every timeframe."""
         if key not in dict(TF_CHOICES):
             return
+        b = self.tf_buttons.get(key)
+        if b is not None and b.disabled:                              # not enough candles loaded for this timeframe
+            self.lbl_status.text = esc("%s needs more candles than are loaded. Pick a shorter timeframe." % key)
+            return
         self.tf = key
-        for k, b in self.tf_buttons.items():
-            b.set_accent(P["a1"], k == key)
+        for k, bt in self.tf_buttons.items():                         # the button answers first, before any reading
+            bt.set_accent(P["a1"], k == key)
+        self.chart.chip = "READING %s" % key
+        self.chart._draw()
         self.refresh(force=True)
+
+    def _tf_enable(self, n_candles):
+        """A timeframe button is greyed out (disabled) when the loaded one-minute candles make fewer than the minimum
+        bars of that timeframe."""
+        for k, minutes in TF_CHOICES:
+            b = self.tf_buttons.get(k)
+            if b is not None:
+                b.disabled = bool(minutes > 1 and (n_candles // minutes) < MTF_MIN_BARS)
 
     def toggle_layer(self, key):
         """Show or hide one kind of drawing. It changes only what is drawn."""
@@ -448,6 +602,7 @@ class TechScreen:
             self._key = None
             self._show_no_data(problem or "%s: no candles yet." % NO_LIVE, st.get("symbol", ""))
             return
+        self._tf_enable(len(cs))
         minutes = dict((n, m) for n, m in TF_CHOICES).get(self.tf, 1)
         view = resample(cs, minutes) if minutes > 1 else cs
         if minutes > 1 and len(view) < MTF_MIN_BARS:
@@ -701,9 +856,9 @@ class TechScreen:
         if not active:
             self.rules_box.add_widget(self._label("No active alert.", 11, P["muted"]))
         for r in active:
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(40), spacing=dp(6))
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(TOKENS["hit_min"]), spacing=dp(6))
             row.add_widget(self._label(esc(self.alerts.describe(r)), 12))
-            b = HudButton(text="X", accent=P["danger"], height=36)
+            b = HudButton(text="X", accent=P["danger"], height=TOKENS["hit_min"])
             b.size_hint_x = None
             b.width = dp(46)
             b.bind(on_release=lambda inst, rid=r["id"]: self.remove_alert(rid))
